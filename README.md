@@ -60,5 +60,6 @@ This program is free software: you can redistribute it and/or modify it under th
 ## AI Attribution
 This project was built with AI assistance. Development tools used include: 
 - Claude 
+- OpenCode 
 
 Human review was applied to all generated code before merging.

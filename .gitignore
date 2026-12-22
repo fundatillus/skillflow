@@ -18,5 +18,9 @@ media/
 .claude
 .ruff_cache
 
+# Test coverage artifacts
+.coverage
+htmlcov/
+
 # File system artifacts
 .DS_Store

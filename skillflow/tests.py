@@ -14,4 +14,519 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# Create your tests here.
+
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import RequestFactory, override_settings
+from django.urls import reverse
+
+from .adapters import AccountAdapter
+from .forms import CertificationRecordForm, ContinuingEducationRecordForm
+from .models import (
+    Certification,
+    CertificationRecord,
+    CertificationVendor,
+    ContinuingEducationRecord,
+)
+
+
+@pytest.fixture
+def user(db):
+    return User.objects.create_user(username='testuser', password='test-password-12345')
+
+
+@pytest.fixture
+def other_user(db):
+    return User.objects.create_user(username='otheruser', password='test-password-12345')
+
+
+@pytest.fixture
+def vendor(db):
+    return CertificationVendor.objects.create(name='CompTIA', short_name='CompTIA')
+
+
+@pytest.fixture
+def certification(db, vendor):
+    return Certification.objects.create(
+        name='Security+',
+        short_name='Security+',
+        vendor_id_fk=vendor,
+        valid_term_months=24,
+        units_required=30,
+    )
+
+
+@pytest.fixture
+def record(db, user, certification):
+    return CertificationRecord.objects.create(
+        user=user,
+        cert_id_fk=certification,
+        cert_number='SEC-001',
+        eff_date=date(2026, 1, 15),
+    )
+
+
+@pytest.fixture
+def ce_record(db, user):
+    return ContinuingEducationRecord.objects.create(
+        user=user,
+        title='SANS Training',
+        presenter='SANS Institute',
+        date=date(2026, 2, 10),
+        hours=Decimal('15.00'),
+    )
+
+
+class AccountAdapterTests:
+    def test_get_client_ip_from_x_real_ip(self):
+        request = RequestFactory().get('/')
+        request.META['HTTP_X_REAL_IP'] = '203.0.113.10'
+        adapter = AccountAdapter()
+        assert adapter.get_client_ip(request) == '203.0.113.10'
+
+    def test_get_client_ip_from_forwarded_for_header(self):
+        request = RequestFactory().get('/')
+        request.META['HTTP_X_FORWARDED_FOR'] = '203.0.113.10, 198.51.100.20'
+        adapter = AccountAdapter()
+        assert adapter.get_client_ip(request) == '203.0.113.10'
+
+    def test_get_client_ip_falls_back_to_remote_addr(self):
+        request = RequestFactory().get('/')
+        adapter = AccountAdapter()
+        assert adapter.get_client_ip(request) == '127.0.0.1'
+
+    def test_get_client_ip_returns_none_when_unavailable(self):
+        request = RequestFactory().get('/')
+        del request.META['REMOTE_ADDR']
+        adapter = AccountAdapter()
+        assert adapter.get_client_ip(request) is None
+
+
+class CertificationModelTests:
+    def test_vendor_str(self, vendor):
+        assert str(vendor) == 'CompTIA'
+
+    def test_certification_str(self, certification):
+        assert str(certification) == 'Security+'
+
+    def test_certification_record_str(self, record, user):
+        assert str(record) == f'Security+ ({user.username})'
+
+    def test_certification_record_expiration_date(self, record):
+        assert record.exp_date == date(2028, 1, 15)
+
+    def test_certification_record_status_active(self, user, certification):
+        cert_record = CertificationRecord.objects.create(
+            user=user,
+            cert_id_fk=certification,
+            eff_date=date(2026, 1, 15),
+        )
+        assert cert_record.status == 'active'
+
+    def test_certification_record_status_expiring(self, user, vendor):
+        cert = Certification.objects.create(
+            name='Shortlived',
+            short_name='SL',
+            vendor_id_fk=vendor,
+            valid_term_months=1,
+            units_required=30,
+        )
+        cert_record = CertificationRecord.objects.create(
+            user=user,
+            cert_id_fk=cert,
+            eff_date=date(2026, 10, 15),
+        )
+        assert cert_record.status == 'expiring'
+
+    def test_certification_record_status_expired(self, user, certification):
+        cert_record = CertificationRecord.objects.create(
+            user=user,
+            cert_id_fk=certification,
+            eff_date=date(2020, 1, 15),
+        )
+        assert cert_record.status == 'expired'
+
+    def test_certification_record_status_unknown(self, user):
+        cert_record = CertificationRecord.objects.create(
+            user=user,
+            cert_id_fk=None,
+            eff_date=date(2026, 1, 15),
+        )
+        assert cert_record.status == 'unknown'
+
+
+class ContinuingEducationModelTests:
+    def test_ce_record_str(self, ce_record):
+        assert str(ce_record) == 'SANS Institute - SANS Training'
+
+
+class CertificationRecordFormTests:
+    def test_form_is_valid_with_required_data(self, certification):
+        form = CertificationRecordForm(
+            {
+                'cert_id_fk': certification.pk,
+                'cert_number': 'SEC-001',
+                'eff_date': '2026-01-15',
+            }
+        )
+        assert form.is_valid()
+
+    def test_form_is_invalid_without_effective_date(self, certification):
+        form = CertificationRecordForm(
+            {
+                'cert_id_fk': certification.pk,
+                'cert_number': 'SEC-001',
+                'eff_date': '',
+            }
+        )
+        assert not form.is_valid()
+
+
+class ContinuingEducationRecordFormTests:
+    def test_form_is_valid_with_required_data(self, record):
+        form = ContinuingEducationRecordForm(
+            {
+                'title': 'SANS Training',
+                'presenter': 'SANS Institute',
+                'date': '2026-02-10',
+                'hours': '8.50',
+                'applicable_certs': [record.pk],
+            }
+        )
+        assert form.is_valid()
+
+    def test_form_is_invalid_without_hours(self, record):
+        form = ContinuingEducationRecordForm(
+            {
+                'title': 'SANS Training',
+                'presenter': 'SANS Institute',
+                'date': '2026-02-10',
+                'hours': '',
+                'applicable_certs': [record.pk],
+            }
+        )
+        assert not form.is_valid()
+
+
+class DashboardTests:
+    @pytest.mark.django_db
+    def test_requires_authentication(self, client):
+        response = client.get(reverse('skillflow:dashboard'))
+        assert response.status_code == 302
+        assert response.url.startswith('/accounts/login/')
+
+    @pytest.mark.django_db
+    def test_empty_dashboard(self, client, user):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:dashboard'))
+        assert response.status_code == 200
+        assert 'No certifications yet.' in response.content.decode()
+
+    @pytest.mark.django_db
+    def test_dashboard_lists_only_own_certifications(
+        self, client, user, other_user, certification, record
+    ):
+        other_certification = Certification.objects.create(
+            name='CySA+',
+            short_name='CySA+',
+            vendor_id_fk=certification.vendor_id_fk,
+            valid_term_months=24,
+            units_required=30,
+        )
+        CertificationRecord.objects.create(
+            user=other_user,
+            cert_id_fk=other_certification,
+            cert_number='CY-001',
+            eff_date=date(2026, 2, 1),
+        )
+        client.force_login(user)
+        response = client.get(reverse('skillflow:dashboard'))
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert 'Security+' in content
+        assert 'CySA+' not in content
+
+    @pytest.mark.django_db
+    def test_dashboard_shows_ce_progress(self, client, user, record, ce_record):
+        ce_record.applicable_certs.add(record)
+        client.force_login(user)
+        response = client.get(reverse('skillflow:dashboard'))
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert 'width: 50%' in content
+
+
+class CertificationAddTests:
+    @pytest.mark.django_db
+    def test_requires_authentication(self, client):
+        response = client.get(reverse('skillflow:cert-add'))
+        assert response.status_code == 302
+        assert response.url.startswith('/accounts/login/')
+
+    @pytest.mark.django_db
+    def test_get_shows_add_form(self, client, user):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:cert-add'))
+        assert response.status_code == 200
+        assert 'Add Certification' in response.content.decode()
+
+    @pytest.mark.django_db
+    def test_post_valid_creates_record(self, client, user, certification):
+        client.force_login(user)
+        response = client.post(
+            reverse('skillflow:cert-add'),
+            {
+                'cert_id_fk': certification.pk,
+                'cert_number': 'SEC-001',
+                'eff_date': '2026-01-15',
+            },
+        )
+        assert response.status_code == 302
+        assert response.url == reverse('skillflow:dashboard')
+        assert CertificationRecord.objects.filter(
+            user=user,
+            cert_number='SEC-001',
+            eff_date=date(2026, 1, 15),
+        ).exists()
+
+    @pytest.mark.django_db
+    def test_post_invalid_does_not_create_record(self, client, user, certification):
+        client.force_login(user)
+        response = client.post(
+            reverse('skillflow:cert-add'),
+            {
+                'cert_id_fk': certification.pk,
+                'cert_number': 'SEC-001',
+                'eff_date': '',
+            },
+        )
+        assert response.status_code == 200
+        assert not CertificationRecord.objects.filter(user=user).exists()
+
+
+class CertificationEditTests:
+    @pytest.mark.django_db
+    def test_requires_authentication(self, client):
+        response = client.get(reverse('skillflow:cert-edit', args=[1]))
+        assert response.status_code == 302
+        assert response.url.startswith('/accounts/login/')
+
+    @pytest.mark.django_db
+    def test_get_shows_edit_form(self, client, user, record):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:cert-edit', args=[record.pk]))
+        assert response.status_code == 200
+        assert 'Edit Certification' in response.content.decode()
+
+    @pytest.mark.django_db
+    def test_post_updates_record(self, client, user, record):
+        client.force_login(user)
+        response = client.post(
+            reverse('skillflow:cert-edit', args=[record.pk]),
+            {
+                'cert_id_fk': record.cert_id_fk.pk,
+                'cert_number': 'SEC-002',
+                'eff_date': '2026-03-01',
+            },
+        )
+        assert response.status_code == 302
+        record.refresh_from_db()
+        assert record.cert_number == 'SEC-002'
+        assert record.eff_date == date(2026, 3, 1)
+
+    @pytest.mark.django_db
+    def test_cannot_edit_other_users_record(self, client, other_user, record):
+        client.force_login(other_user)
+        response = client.get(reverse('skillflow:cert-edit', args=[record.pk]))
+        assert response.status_code == 404
+
+
+class CertificationDeleteTests:
+    @pytest.mark.django_db
+    def test_requires_authentication(self, client):
+        response = client.get(reverse('skillflow:cert-delete', args=[1]))
+        assert response.status_code == 302
+        assert response.url.startswith('/accounts/login/')
+
+    @pytest.mark.django_db
+    def test_get_shows_confirmation(self, client, user, record):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:cert-delete', args=[record.pk]))
+        assert response.status_code == 200
+        assert 'Remove Certification' in response.content.decode()
+
+    @pytest.mark.django_db
+    def test_post_deletes_record(self, client, user, record):
+        client.force_login(user)
+        response = client.post(reverse('skillflow:cert-delete', args=[record.pk]))
+        assert response.status_code == 302
+        assert not CertificationRecord.objects.filter(pk=record.pk).exists()
+
+    @pytest.mark.django_db
+    def test_cannot_delete_other_users_record(self, client, other_user, record):
+        client.force_login(other_user)
+        response = client.get(reverse('skillflow:cert-delete', args=[record.pk]))
+        assert response.status_code == 404
+
+
+class CertificationDetailTests:
+    @pytest.mark.django_db
+    def test_requires_authentication(self, client):
+        response = client.get(reverse('skillflow:cert-detail', args=[1]))
+        assert response.status_code == 302
+        assert response.url.startswith('/accounts/login/')
+
+    @pytest.mark.django_db
+    def test_get_shows_record_details(self, client, user, record, ce_record):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:cert-detail', args=[record.pk]))
+        assert response.status_code == 200
+        assert 'Security+' in response.content.decode()
+        assert 'CE Logged' in response.content.decode()
+
+    @pytest.mark.django_db
+    def test_cannot_view_other_users_record(self, client, other_user, record):
+        client.force_login(other_user)
+        response = client.get(reverse('skillflow:cert-detail', args=[record.pk]))
+        assert response.status_code == 404
+
+
+class ContinuingEducationAddTests:
+    @pytest.mark.django_db
+    def test_requires_authentication(self, client):
+        response = client.get(reverse('skillflow:ce-add'))
+        assert response.status_code == 302
+        assert response.url.startswith('/accounts/login/')
+
+    @pytest.mark.django_db
+    def test_get_shows_add_form(self, client, user, record):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:ce-add'))
+        assert response.status_code == 200
+        assert 'Add CE Record' in response.content.decode()
+
+    @pytest.mark.django_db
+    def test_post_valid_creates_record_and_links_cert(self, client, user, record):
+        client.force_login(user)
+        response = client.post(
+            reverse('skillflow:ce-add'),
+            {
+                'title': 'SANS Training',
+                'presenter': 'SANS Institute',
+                'date': '2026-02-10',
+                'hours': '15.00',
+                'applicable_certs': [record.pk],
+            },
+        )
+        assert response.status_code == 302
+        ce = ContinuingEducationRecord.objects.get(user=user)
+        assert ce.title == 'SANS Training'
+        assert ce.presenter == 'SANS Institute'
+        assert ce.hours == Decimal('15.00')
+        assert list(ce.applicable_certs.all()) == [record]
+
+
+class ContinuingEducationEditTests:
+    @pytest.mark.django_db
+    def test_requires_authentication(self, client):
+        response = client.get(reverse('skillflow:ce-edit', args=[1]))
+        assert response.status_code == 302
+        assert response.url.startswith('/accounts/login/')
+
+    @pytest.mark.django_db
+    def test_get_shows_edit_form(self, client, user, ce_record):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:ce-edit', args=[ce_record.pk]))
+        assert response.status_code == 200
+        assert 'Edit CE Record' in response.content.decode()
+
+    @pytest.mark.django_db
+    def test_post_updates_record(self, client, user, record, ce_record):
+        client.force_login(user)
+        response = client.post(
+            reverse('skillflow:ce-edit', args=[ce_record.pk]),
+            {
+                'title': 'SANS Training Plus',
+                'presenter': 'SANS Institute',
+                'date': '2026-03-10',
+                'hours': '20.00',
+                'applicable_certs': [record.pk],
+            },
+        )
+        assert response.status_code == 302
+        ce_record.refresh_from_db()
+        assert ce_record.title == 'SANS Training Plus'
+        assert ce_record.hours == Decimal('20.00')
+
+    @pytest.mark.django_db
+    def test_cannot_edit_other_users_record(self, client, other_user, ce_record):
+        client.force_login(other_user)
+        response = client.get(reverse('skillflow:ce-edit', args=[ce_record.pk]))
+        assert response.status_code == 404
+
+
+class ContinuingEducationDeleteTests:
+    @pytest.mark.django_db
+    def test_requires_authentication(self, client):
+        response = client.get(reverse('skillflow:ce-delete', args=[1]))
+        assert response.status_code == 302
+        assert response.url.startswith('/accounts/login/')
+
+    @pytest.mark.django_db
+    def test_get_shows_confirmation(self, client, user, ce_record):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:ce-delete', args=[ce_record.pk]))
+        assert response.status_code == 200
+        assert 'Delete CE Record' in response.content.decode()
+
+    @pytest.mark.django_db
+    def test_post_deletes_record(self, client, user, ce_record):
+        client.force_login(user)
+        response = client.post(reverse('skillflow:ce-delete', args=[ce_record.pk]))
+        assert response.status_code == 302
+        assert not ContinuingEducationRecord.objects.filter(pk=ce_record.pk).exists()
+
+    @pytest.mark.django_db
+    def test_cannot_delete_other_users_record(self, client, other_user, ce_record):
+        client.force_login(other_user)
+        response = client.get(reverse('skillflow:ce-delete', args=[ce_record.pk]))
+        assert response.status_code == 404
+
+
+class CertificateServingTests:
+    @pytest.mark.django_db
+    def test_404_when_no_certificate_file(self, client, user):
+        ce = ContinuingEducationRecord.objects.create(
+            user=user,
+            title='SANS Training',
+            presenter='SANS Institute',
+            date=date(2026, 2, 10),
+            hours=Decimal('15.00'),
+        )
+        client.force_login(user)
+        response = client.get(reverse('skillflow:ce-certificate', args=[ce.pk]))
+        assert response.status_code == 404
+
+    @pytest.mark.django_db
+    def test_serves_certificate_file(self, client, user, tmp_path):
+        with override_settings(MEDIA_ROOT=tmp_path):
+            ce = ContinuingEducationRecord.objects.create(
+                user=user,
+                title='SANS Training',
+                presenter='SANS Institute',
+                date=date(2026, 2, 10),
+                hours=Decimal('15.00'),
+                certificate_file=SimpleUploadedFile(
+                    'cert.pdf',
+                    b'%PDF-1.4 fake certificate content',
+                    content_type='application/pdf',
+                ),
+            )
+            client.force_login(user)
+            response = client.get(reverse('skillflow:ce-certificate', args=[ce.pk]))
+        assert response.status_code == 200

@@ -26,6 +26,10 @@ class index_tests(SimpleTestCase):
         response = self.client.get(reverse('index'))
         self.assertEqual(response.status_code, 200)
 
+    def test_uses_correct_template(self):
+        response = self.client.get(reverse('index'))
+        self.assertTemplateUsed(response, 'pages/index.html')
+
 
 class about_tests(SimpleTestCase):
     def test_url_exists_at_correct_location(self):
@@ -35,3 +39,12 @@ class about_tests(SimpleTestCase):
     def test_url_available_by_name(self):
         response = self.client.get(reverse('about'))
         self.assertEqual(response.status_code, 200)
+
+    def test_uses_correct_template(self):
+        response = self.client.get(reverse('about'))
+        self.assertTemplateUsed(response, 'pages/about.html')
+
+    def test_context_contains_contact_info(self):
+        response = self.client.get(reverse('about'))
+        self.assertEqual(response.context['contact_address'], '123 Main Street')
+        self.assertEqual(response.context['phone_number'], '555-555-5555')
