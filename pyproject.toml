@@ -13,10 +13,26 @@ dependencies = [
     "psycopg[binary]>=3.2.0",
     "pyjwt>=2.13.0",
     "python-dateutil>=2.9.0.post0",
+    "python-dotenv>=1.2.4",
     "requests>=2.34.2",
 ]
 
 [dependency-groups]
 dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-django>=4.14.0",
+    "pytest-env>=1.8.3",
     "ruff>=0.16.3",
 ]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "project.settings"
+env = [
+    "DJANGO_SECRET_KEY=test-secret-key",
+    "DJANGO_DEBUG=True",
+]
+python_files = ["tests.py", "test_*.py", "*_tests.py"]
+python_classes = ["*tests", "*Tests"]
+python_functions = ["test_*", "*_test"]
+addopts = "--cov=skillflow --cov=pages --cov-report=term-missing --cov-fail-under=100"

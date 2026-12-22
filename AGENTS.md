@@ -54,9 +54,11 @@ uv sync                                      # install dependencies
 uv run python manage.py migrate              # apply migrations
 uv run python manage.py createsuperuser      # create admin user
 uv run python manage.py runserver            # start dev server
-uv run python manage.py test                 # run tests
 uv run python manage.py check                # system check
 uv run python manage.py makemigrations       # generate migrations after model changes
+
+uv run pytest                                 # run the test suite (with coverage)
+uv run pytest --cov-report=html              # run the test suite and generate HTML coverage report
 ```
 
 ## Environment Variables
