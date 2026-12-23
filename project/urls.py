@@ -17,7 +17,7 @@ from django.contrib import admin
 from django.urls import include, path
 
 # Never add a route for MEDIA_URL: uploads are private and may only be served by
-# skillflow.views.serve_certificate, which checks ownership.
+# the certificate views in skillflow.views, which check ownership.
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('accounts/', include('allauth.urls')),

@@ -25,6 +25,7 @@ urlpatterns = [
     path('certs/<int:pk>/edit/', views.cert_edit, name='cert-edit'),
     path('certs/<int:pk>/delete/', views.cert_delete, name='cert-delete'),
     path('certs/<int:pk>/', views.cert_detail, name='cert-detail'),
+    path('certs/<int:pk>/certificate/', views.serve_cert_certificate, name='cert-certificate'),
     path('ce/add/', views.ce_add, name='ce-add'),
     path('ce/<int:pk>/edit/', views.ce_edit, name='ce-edit'),
     path('ce/<int:pk>/delete/', views.ce_delete, name='ce-delete'),

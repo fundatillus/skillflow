@@ -27,6 +27,17 @@
             <tr><th>Cert Number</th><td>{{ record.cert_number|default:"—" }}</td></tr>
             <tr><th>Effective Date</th><td>{{ record.eff_date }}</td></tr>
             <tr><th>Expiration Date</th><td>{{ record.exp_date|default:"—" }}</td></tr>
+            <tr>
+                <th>Certificate</th>
+                <td>
+                    {% if record.certificate_file %}
+                        <a href="{% url 'skillflow:cert-certificate' record.pk %}" target="_blank">View</a>
+                        <a href="{% url 'skillflow:cert-edit' record.pk %}" class="ms-3">Replace or delete</a>
+                    {% else %}
+                        <a href="{% url 'skillflow:cert-edit' record.pk %}">Upload</a>
+                    {% endif %}
+                </td>
+            </tr>
             <tr><th>CE Required</th><td>{{ record.cert_id_fk.units_required }} hours</td></tr>
             <tr><th>CE Logged</th><td>{{ total_ce }} hours</td></tr>
         </table>

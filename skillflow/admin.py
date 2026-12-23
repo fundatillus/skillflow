@@ -36,6 +36,8 @@ class CertificationRecordAdmin(admin.ModelAdmin):
     list_display = ['user', 'cert_id_fk', 'cert_number', 'eff_date']
     list_filter = ['cert_id_fk']
     search_fields = ['user__username', 'cert_number']
+    # Uploaded certificates are private to their owner, including from staff.
+    exclude = ['certificate_file']
 
 
 @admin.register(ContinuingEducationRecord)

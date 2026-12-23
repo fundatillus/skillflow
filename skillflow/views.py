@@ -51,7 +51,7 @@ def dashboard(request):
 @login_required
 def cert_add(request):
     if request.method == 'POST':
-        form = CertificationRecordForm(request.POST)
+        form = CertificationRecordForm(request.POST, request.FILES)
         if form.is_valid():
             record = form.save(commit=False)
             record.user = request.user
@@ -67,7 +67,7 @@ def cert_add(request):
 def cert_edit(request, pk):
     record = get_object_or_404(CertificationRecord, pk=pk, user=request.user)
     if request.method == 'POST':
-        form = CertificationRecordForm(request.POST, instance=record)
+        form = CertificationRecordForm(request.POST, request.FILES, instance=record)
         if form.is_valid():
             form.save()
             messages.success(request, 'Certification updated.')
@@ -143,13 +143,24 @@ def ce_delete(request, pk):
     return render(request, 'skillflow/ce_confirm_delete.html', {'ce': ce})
 
 
+def _certificate_response(certificate_file):
+    """Send an upload. Callers must check that it belongs to the current user."""
+    if not certificate_file:
+        raise Http404
+    # Anything a browser might execute (e.g. HTML, SVG) is downloaded, not displayed.
+    is_safe = Path(certificate_file.name).suffix.lower() in SAFE_CERTIFICATE_EXTENSIONS
+    response = FileResponse(certificate_file.open('rb'), as_attachment=not is_safe)
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@login_required
+def serve_cert_certificate(request, pk):
+    record = get_object_or_404(CertificationRecord, pk=pk, user=request.user)
+    return _certificate_response(record.certificate_file)
+
+
 @login_required
 def serve_certificate(request, pk):
     ce = get_object_or_404(ContinuingEducationRecord, pk=pk, user=request.user)
-    if not ce.certificate_file:
-        raise Http404
-    # Anything a browser might execute (e.g. HTML, SVG) is downloaded, not displayed.
-    is_safe = Path(ce.certificate_file.name).suffix.lower() in SAFE_CERTIFICATE_EXTENSIONS
-    response = FileResponse(ce.certificate_file.open('rb'), as_attachment=not is_safe)
-    response['Cache-Control'] = 'private, no-store'
-    return response
+    return _certificate_response(ce.certificate_file)

@@ -13,7 +13,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Find, and optionally delete, uploaded certificates that no CE record uses."""
+"""Find, and optionally delete, uploaded certificates that no record uses."""
 import time
 from pathlib import Path
 
@@ -21,7 +21,9 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 
-from skillflow.models import ContinuingEducationRecord
+from skillflow.models import CertificationRecord, ContinuingEducationRecord
+
+MODELS = [CertificationRecord, ContinuingEducationRecord]
 
 # An upload reaches the disk just before its record is saved, so recent files
 # may belong to a record that doesn't exist yet.
@@ -30,7 +32,7 @@ MIN_AGE_SECONDS = 24 * 60 * 60
 
 class Command(BaseCommand):
     help = (
-        'List uploaded certificates that no CE record uses. '
+        'List uploaded certificates that no record uses. '
         'Nothing is changed unless --delete or --fix-permissions is given.'
     )
 
@@ -45,20 +47,23 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             '--allow-all', action='store_true',
-            help='Allow --delete even when no CE record has a file.',
+            help='Allow --delete even when no record has a file.',
         )
 
     def handle(self, *args, **options):
         media_root = Path(settings.MEDIA_ROOT)
-        upload_dir = media_root / 'ce_certificates'
+        upload_dirs = [
+            media_root / model._meta.get_field('certificate_file').upload_to for model in MODELS
+        ]
         db = connection.settings_dict
         self.stdout.write(f"Database: {connection.vendor} ({db['NAME']})")
-        self.stdout.write(f'Uploads:  {upload_dir}\n\n')
+        self.stdout.write(f"Uploads:  {', '.join(map(str, upload_dirs))}\n\n")
 
         # List the disk before the database, so a file added in between is never
         # mistaken for an unused one.
         files = {
             path.relative_to(media_root).as_posix(): path
+            for upload_dir in upload_dirs
             for path in sorted(upload_dir.rglob('*'))
             if path.is_file() and not path.is_symlink()
         }
@@ -77,22 +82,22 @@ class Command(BaseCommand):
         if options['delete'] and old:
             self.delete(old, in_use, options['allow_all'])
         if options['fix_permissions']:
-            self.fix_permissions(media_root, upload_dir, files)
+            self.fix_permissions(media_root, upload_dirs, files)
         if not options['delete'] and not options['fix_permissions']:
             self.stdout.write('\nReport only: nothing was changed.')
 
     def names_in_use(self):
-        return set(
-            ContinuingEducationRecord.objects
-            .exclude(certificate_file=None)
-            .exclude(certificate_file='')
-            .values_list('certificate_file', flat=True)
-        )
+        return {
+            name
+            for model in MODELS
+            for name in model.objects.values_list('certificate_file', flat=True)
+            if name
+        }
 
     def delete(self, old, in_use, allow_all):
         if not in_use and not allow_all:
             raise CommandError(
-                'No CE record has a file, so every upload looks unused. This can mean the '
+                'No record has a file, so every upload looks unused. This can mean the '
                 'command is using the wrong database. Check the database shown above, then '
                 'add --allow-all if it is correct. Nothing was deleted.'
             )
@@ -108,12 +113,17 @@ class Command(BaseCommand):
                 deleted += 1
         self.stdout.write(self.style.SUCCESS(f'Deleted {deleted} file(s).'))
 
-    def fix_permissions(self, media_root, upload_dir, files):
+    def fix_permissions(self, media_root, upload_dirs, files):
         remaining = [path for path in files.values() if path.exists()]
         for path in remaining:
             path.chmod(settings.FILE_UPLOAD_PERMISSIONS)
-        folders = [path for path in upload_dir.rglob('*') if path.is_dir() and not path.is_symlink()]
-        for folder in [media_root, upload_dir, *folders]:
+        folders = [
+            path
+            for upload_dir in upload_dirs
+            for path in upload_dir.rglob('*')
+            if path.is_dir() and not path.is_symlink()
+        ]
+        for folder in [media_root, *upload_dirs, *folders]:
             if folder.exists():
                 folder.chmod(settings.FILE_UPLOAD_DIRECTORY_PERMISSIONS)
         self.stdout.write(self.style.SUCCESS(f'Restricted permissions on {len(remaining)} file(s).'))
