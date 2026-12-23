@@ -124,7 +124,7 @@ class CertificationModelTests:
         cert_record = CertificationRecord.objects.create(
             user=user,
             cert_id_fk=certification,
-            eff_date=date(2026, 1, 15),
+            eff_date=date.today(),
         )
         assert cert_record.status == 'active'
 
@@ -139,7 +139,7 @@ class CertificationModelTests:
         cert_record = CertificationRecord.objects.create(
             user=user,
             cert_id_fk=cert,
-            eff_date=date(2026, 10, 15),
+            eff_date=date.today(),
         )
         assert cert_record.status == 'expiring'
 
