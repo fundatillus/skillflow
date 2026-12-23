@@ -154,6 +154,10 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Uploads are private: only the app's own system user may read them.
+FILE_UPLOAD_PERMISSIONS = 0o600
+FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o700
+
 LOGIN_URL = '/accounts/login/'
 LOGIN_REDIRECT_URL = '/skillflow/'
 LOGOUT_REDIRECT_URL = '/'

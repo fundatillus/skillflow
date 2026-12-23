@@ -13,9 +13,39 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+from dataclasses import dataclass
+from pathlib import Path
+
 from django import forms
+from django.core.files.uploadedfile import UploadedFile
+from django.urls import reverse
 
 from .models import CertificationRecord, ContinuingEducationRecord
+
+# Types browsers can display without running scripts. Do not add HTML or SVG.
+SAFE_CERTIFICATE_EXTENSIONS = {'.pdf', '.png', '.jpg', '.jpeg'}
+MAX_CERTIFICATE_SIZE_MB = 10
+
+
+@dataclass
+class PrivateFileLink:
+    name: str
+    url: str
+
+    def __str__(self):
+        return self.name
+
+
+class PrivateFileInput(forms.ClearableFileInput):
+    """Links to the ownership-checked view instead of the file's media URL."""
+
+    def format_value(self, value):
+        if self.is_initial(value):
+            return PrivateFileLink(
+                name=Path(value.name).name,
+                url=reverse('skillflow:ce-certificate', args=[value.instance.pk]),
+            )
+        return None
 
 
 class CertificationRecordForm(forms.ModelForm):
@@ -33,5 +63,20 @@ class ContinuingEducationRecordForm(forms.ModelForm):
         fields = ['title', 'presenter', 'date', 'hours', 'certificate_file', 'applicable_certs']
         widgets = {
             'date': forms.DateInput(attrs={'type': 'date'}),
+            'certificate_file': PrivateFileInput(attrs={
+                'accept': ','.join(sorted(SAFE_CERTIFICATE_EXTENSIONS)),
+            }),
             'applicable_certs': forms.CheckboxSelectMultiple(),
         }
+
+    def clean_certificate_file(self):
+        upload = self.cleaned_data['certificate_file']
+        # Only check new uploads, so records with older files can still be edited.
+        if isinstance(upload, UploadedFile):
+            if Path(upload.name).suffix.lower() not in SAFE_CERTIFICATE_EXTENSIONS:
+                raise forms.ValidationError('Upload a PDF, PNG, or JPEG file.')
+            if upload.size > MAX_CERTIFICATE_SIZE_MB * 1024 * 1024:
+                raise forms.ValidationError(
+                    f'The file must be {MAX_CERTIFICATE_SIZE_MB} MB or smaller.'
+                )
+        return upload
