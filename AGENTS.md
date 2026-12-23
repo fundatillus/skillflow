@@ -34,6 +34,16 @@ The `skillflow` app contains all business logic. The `pages` app is for static/i
 - `get_object_or_404(Model, pk=pk, user=request.user)` is used on every detail/edit/delete view as an ownership guard. Never fetch a record without this guard.
 - The `applicable_certs` M2M queryset on `ContinuingEducationRecordForm` must always be filtered to `CertificationRecord.objects.filter(user=request.user)` in the view — failure to do so would allow cross-user data access.
 
+## Privacy and Security
+
+User uploads are private to the user who uploaded them. This includes staff: do not expose files in the admin.
+
+- Serve uploads only through `skillflow.views.serve_certificate`, which checks ownership. Never add a `MEDIA_URL` route in Django or a `/media/` location in Nginx, and never link to `certificate_file.url`.
+- Validate the type and size of every new upload (see `ContinuingEducationRecordForm`). Do not allow types that can run scripts, such as HTML or SVG.
+- Deleting or replacing a record's file must also remove it from disk (see `skillflow/signals.py`). Bulk `QuerySet.update()` bypasses this.
+- Never commit, log, or send user files or data to third-party services. Use made-up data in tests, with a temporary `MEDIA_ROOT`.
+- Add a test that other users and signed-out visitors are refused for any new view that returns user data.
+
 ## Data Model Summary
 
 - `CertificationVendor` — admin-managed issuer (e.g., CompTIA)

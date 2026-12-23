@@ -13,13 +13,19 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+from pathlib import Path
+
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db.models import Sum
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 
-from .forms import CertificationRecordForm, ContinuingEducationRecordForm
+from .forms import (
+    SAFE_CERTIFICATE_EXTENSIONS,
+    CertificationRecordForm,
+    ContinuingEducationRecordForm,
+)
 from .models import CertificationRecord, ContinuingEducationRecord
 
 
@@ -142,4 +148,8 @@ def serve_certificate(request, pk):
     ce = get_object_or_404(ContinuingEducationRecord, pk=pk, user=request.user)
     if not ce.certificate_file:
         raise Http404
-    return FileResponse(ce.certificate_file.open('rb'), as_attachment=False)
+    # Anything a browser might execute (e.g. HTML, SVG) is downloaded, not displayed.
+    is_safe = Path(ce.certificate_file.name).suffix.lower() in SAFE_CERTIFICATE_EXTENSIONS
+    response = FileResponse(ce.certificate_file.open('rb'), as_attachment=not is_safe)
+    response['Cache-Control'] = 'private, no-store'
+    return response

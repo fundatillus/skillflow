@@ -16,12 +16,16 @@
 
 
 
+import os
+import subprocess
+import sys
 from datetime import date
 from decimal import Decimal
 
 import pytest
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import CommandError, call_command
 from django.test import RequestFactory, override_settings
 from django.urls import reverse
 
@@ -530,3 +534,237 @@ class CertificateServingTests:
             client.force_login(user)
             response = client.get(reverse('skillflow:ce-certificate', args=[ce.pk]))
         assert response.status_code == 200
+
+
+@pytest.fixture
+def media_root(settings, tmp_path):
+    settings.MEDIA_ROOT = tmp_path
+    return tmp_path
+
+
+@pytest.fixture
+def ce_with_file(media_root, ce_record, record):
+    ce_record.certificate_file = SimpleUploadedFile('cert.pdf', b'%PDF-1.4 fake')
+    ce_record.save()
+    ce_record.applicable_certs.add(record)
+    return ce_record
+
+
+def ce_form_data(record, **extra):
+    return {
+        'title': 'SANS Training',
+        'presenter': 'SANS Institute',
+        'date': '2026-02-10',
+        'hours': '15.00',
+        'applicable_certs': [record.pk],
+        **extra,
+    }
+
+
+class UploadPrivacyTests:
+    def test_other_users_and_anonymous_visitors_are_refused(self, client, other_user, ce_with_file):
+        url = reverse('skillflow:ce-certificate', args=[ce_with_file.pk])
+        assert client.get(url).status_code == 302
+        client.force_login(other_user)
+        assert client.get(url).status_code == 404
+
+    def test_media_url_is_not_routed(self):
+        # Checked in a subprocess because pytest forces DEBUG off, which would
+        # hide a debug-only media route.
+        code = (
+            "import django; django.setup()\n"
+            "from django.urls import Resolver404, resolve\n"
+            "try:\n    resolve('/media/ce_certificates/cert.pdf')\n"
+            "except Resolver404:\n    print('not routed')\n"
+        )
+        env = {**os.environ, 'DJANGO_SETTINGS_MODULE': 'project.settings', 'DJANGO_DEBUG': 'True'}
+        result = subprocess.run(
+            [sys.executable, '-c', code], env=env, capture_output=True, text=True, check=True,
+        )
+        assert result.stdout.strip() == 'not routed'
+
+    def test_file_is_only_readable_by_app_user(self, media_root, ce_with_file):
+        path = media_root / ce_with_file.certificate_file.name
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.stat().st_mode & 0o777 == 0o700
+
+    def test_safe_file_is_displayed_and_not_cached(self, client, user, ce_with_file):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:ce-certificate', args=[ce_with_file.pk]))
+        assert response['Content-Disposition'].startswith('inline')
+        assert response['Cache-Control'] == 'private, no-store'
+
+    def test_existing_unsafe_file_is_downloaded(self, client, user, media_root, ce_record):
+        ce_record.certificate_file = SimpleUploadedFile('old.html', b'<script></script>')
+        ce_record.save()
+        client.force_login(user)
+        response = client.get(reverse('skillflow:ce-certificate', args=[ce_record.pk]))
+        assert response['Content-Disposition'].startswith('attachment')
+
+    def test_edit_form_links_to_protected_view(self, client, user, ce_with_file):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:ce-edit', args=[ce_with_file.pk]))
+        content = response.content.decode()
+        assert reverse('skillflow:ce-certificate', args=[ce_with_file.pk]) in content
+        assert '/media/' not in content
+
+    def test_admin_does_not_expose_file(self, client, admin_user, ce_with_file):
+        client.force_login(admin_user)
+        response = client.get(
+            reverse('admin:skillflow_continuingeducationrecord_change', args=[ce_with_file.pk])
+        )
+        assert response.status_code == 200
+        assert 'certificate_file' not in response.content.decode()
+
+
+class UploadValidationTests:
+    @pytest.mark.parametrize('name', ['cert.pdf', 'cert.PNG', 'cert.jpg', 'cert.jpeg'])
+    def test_accepts_safe_types(self, record, name):
+        form = ContinuingEducationRecordForm(
+            ce_form_data(record), {'certificate_file': SimpleUploadedFile(name, b'data')},
+        )
+        assert form.is_valid()
+
+    @pytest.mark.parametrize('name', ['cert.html', 'cert.svg', 'cert.pdf.html', 'cert'])
+    def test_rejects_other_types(self, record, name):
+        form = ContinuingEducationRecordForm(
+            ce_form_data(record), {'certificate_file': SimpleUploadedFile(name, b'data')},
+        )
+        assert 'certificate_file' in form.errors
+
+    def test_rejects_large_files(self, record):
+        upload = SimpleUploadedFile('cert.pdf', b'data')
+        upload.size = 10 * 1024 * 1024 + 1
+        form = ContinuingEducationRecordForm(ce_form_data(record), {'certificate_file': upload})
+        assert 'certificate_file' in form.errors
+
+
+class UploadCleanupTests:
+    def test_delete_removes_file(
+        self, client, user, media_root, ce_with_file, django_capture_on_commit_callbacks,
+    ):
+        path = media_root / ce_with_file.certificate_file.name
+        client.force_login(user)
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post(reverse('skillflow:ce-delete', args=[ce_with_file.pk]))
+        assert not path.exists()
+
+    def test_deleting_user_removes_file(
+        self, user, media_root, ce_with_file, django_capture_on_commit_callbacks,
+    ):
+        path = media_root / ce_with_file.certificate_file.name
+        with django_capture_on_commit_callbacks(execute=True):
+            user.delete()
+        assert not path.exists()
+
+    @pytest.mark.parametrize('replace', [True, False])
+    def test_replacing_or_clearing_removes_old_file(
+        self, client, user, record, media_root, ce_with_file, replace,
+        django_capture_on_commit_callbacks,
+    ):
+        old_path = media_root / ce_with_file.certificate_file.name
+        extra = (
+            {'certificate_file': SimpleUploadedFile('new.pdf', b'new')}
+            if replace else {'certificate_file-clear': 'on'}
+        )
+        client.force_login(user)
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post(
+                reverse('skillflow:ce-edit', args=[ce_with_file.pk]), ce_form_data(record, **extra),
+            )
+        ce_with_file.refresh_from_db()
+        assert not old_path.exists()
+        assert bool(ce_with_file.certificate_file) is replace
+        if replace:
+            assert (media_root / ce_with_file.certificate_file.name).exists()
+
+    def test_editing_other_fields_keeps_file(
+        self, client, user, record, media_root, ce_with_file, django_capture_on_commit_callbacks,
+    ):
+        path = media_root / ce_with_file.certificate_file.name
+        client.force_login(user)
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post(
+                reverse('skillflow:ce-edit', args=[ce_with_file.pk]),
+                ce_form_data(record, title='Renamed'),
+            )
+        ce_with_file.refresh_from_db()
+        assert ce_with_file.title == 'Renamed'
+        assert path.exists()
+
+
+@pytest.fixture
+def unused_file(media_root):
+    path = media_root / 'ce_certificates' / 'unused.pdf'
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b'unused')
+    os.utime(path, (0, 0))
+    return path
+
+
+@pytest.fixture
+def used_file(media_root, ce_with_file):
+    path = media_root / ce_with_file.certificate_file.name
+    os.utime(path, (0, 0))
+    return path
+
+
+class CleanUploadsCommandTests:
+    def test_report_changes_nothing(self, used_file, unused_file, capsys):
+        call_command('clean_uploads')
+        output = capsys.readouterr().out
+        assert 'unused.pdf' in output
+        assert used_file.name not in output
+        assert 'nothing was changed' in output
+        assert used_file.exists()
+        assert unused_file.exists()
+
+    def test_delete_removes_only_unused_files(self, used_file, unused_file, monkeypatch):
+        monkeypatch.setattr('builtins.input', lambda prompt: 'delete')
+        call_command('clean_uploads', '--delete')
+        assert used_file.exists()
+        assert not unused_file.exists()
+
+    def test_delete_needs_confirmation(self, used_file, unused_file, monkeypatch):
+        monkeypatch.setattr('builtins.input', lambda prompt: 'y')
+        with pytest.raises(CommandError, match='Cancelled'):
+            call_command('clean_uploads', '--delete')
+        assert unused_file.exists()
+
+    def test_delete_keeps_recent_files(self, used_file, unused_file):
+        os.utime(unused_file)
+        call_command('clean_uploads', '--delete')
+        assert unused_file.exists()
+
+    def test_delete_keeps_file_that_came_into_use(
+        self, used_file, unused_file, ce_with_file, monkeypatch,
+    ):
+        def link_then_confirm(prompt):
+            ContinuingEducationRecord.objects.filter(pk=ce_with_file.pk).update(
+                certificate_file='ce_certificates/unused.pdf',
+            )
+            return 'delete'
+
+        monkeypatch.setattr('builtins.input', link_then_confirm)
+        call_command('clean_uploads', '--delete')
+        assert unused_file.exists()
+
+    def test_delete_stops_when_no_record_has_a_file(self, db, unused_file, monkeypatch):
+        with pytest.raises(CommandError, match='wrong database'):
+            call_command('clean_uploads', '--delete')
+        assert unused_file.exists()
+        monkeypatch.setattr('builtins.input', lambda prompt: 'delete')
+        call_command('clean_uploads', '--delete', '--allow-all')
+        assert not unused_file.exists()
+
+    def test_fix_permissions(self, media_root, used_file):
+        used_file.chmod(0o644)
+        used_file.parent.chmod(0o755)
+        call_command('clean_uploads', '--fix-permissions')
+        assert used_file.stat().st_mode & 0o777 == 0o600
+        assert used_file.parent.stat().st_mode & 0o777 == 0o700
+        assert used_file.exists()
+
+    def test_handles_missing_upload_folder(self, db, media_root, capsys):
+        call_command('clean_uploads', '--fix-permissions')
+        assert 'Files on disk:           0' in capsys.readouterr().out

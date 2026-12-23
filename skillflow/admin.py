@@ -44,3 +44,5 @@ class ContinuingEducationRecordAdmin(admin.ModelAdmin):
     list_filter = ['date']
     search_fields = ['user__username', 'title', 'presenter']
     filter_horizontal = ['applicable_certs']
+    # Uploaded certificates are private to their owner, including from staff.
+    exclude = ['certificate_file']
