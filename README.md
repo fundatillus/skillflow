@@ -55,7 +55,7 @@ Users can only add certifications that exist in the admin-managed library. To ad
 
 ### Cleaning Up Unused Uploads
 
-Skillflow removes a certificate from disk when its CE record is deleted or its file is replaced. Versions before this behavior was added left those files behind. The `clean_uploads` command finds and removes them.
+Skillflow removes a certificate from disk when its record is deleted or its file is replaced. Versions before this behavior was added left those files behind. The `clean_uploads` command finds and removes them.
 
 | Command | What it does |
 |---|---|
@@ -107,8 +107,8 @@ These steps assume the server was set up with `deploy/setup.sh`. Deploy the curr
 Good to know:
 
 - Files less than 24 hours old are never deleted, in case an upload is still in progress.
-- If no CE record has a file, `--delete` stops, because that can mean the wrong database is in use. If the database is correct, add `--allow-all`.
-- "Records missing a file" counts CE records whose certificate is no longer on disk. The command doesn't change them.
+- If no record has a file, `--delete` stops, because that can mean the wrong database is in use. If the database is correct, add `--allow-all`.
+- "Records missing a file" counts records whose certificate is no longer on disk. The command doesn't change them.
 - The list contains users' file names, which are private. Don't paste it into public issues or chats.
 - Other backups, such as server snapshots, may still contain deleted files until they expire.
 

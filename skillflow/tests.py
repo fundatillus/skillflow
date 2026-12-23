@@ -768,3 +768,147 @@ class CleanUploadsCommandTests:
     def test_handles_missing_upload_folder(self, db, media_root, capsys):
         call_command('clean_uploads', '--fix-permissions')
         assert 'Files on disk:           0' in capsys.readouterr().out
+
+
+@pytest.fixture
+def cert_with_file(media_root, record):
+    record.certificate_file = SimpleUploadedFile('vendor.pdf', b'%PDF-1.4 vendor')
+    record.save()
+    return record
+
+
+def cert_form_data(record, **extra):
+    return {
+        'cert_id_fk': record.cert_id_fk_id,
+        'cert_number': 'SEC-001',
+        'eff_date': '2026-01-15',
+        **extra,
+    }
+
+
+class VendorCertificateTests:
+    def test_add_with_file(self, client, user, certification, media_root):
+        client.force_login(user)
+        client.post(reverse('skillflow:cert-add'), {
+            'cert_id_fk': certification.pk,
+            'eff_date': '2026-01-15',
+            'certificate_file': SimpleUploadedFile('vendor.png', b'image'),
+        })
+        saved = CertificationRecord.objects.get(user=user)
+        assert saved.certificate_file.name.startswith('certifications/')
+        assert (media_root / saved.certificate_file.name).read_bytes() == b'image'
+
+    def test_owner_can_view(self, client, user, cert_with_file):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:cert-certificate', args=[cert_with_file.pk]))
+        assert b''.join(response.streaming_content) == b'%PDF-1.4 vendor'
+        assert response['Content-Type'] == 'application/pdf'
+        assert response['Content-Disposition'].startswith('inline')
+        assert response['Cache-Control'] == 'private, no-store'
+
+    def test_other_users_staff_and_anonymous_visitors_are_refused(
+        self, client, other_user, admin_user, cert_with_file,
+    ):
+        url = reverse('skillflow:cert-certificate', args=[cert_with_file.pk])
+        assert client.get(url).status_code == 302
+        for refused in (other_user, admin_user):
+            client.force_login(refused)
+            assert client.get(url).status_code == 404
+
+    def test_other_users_cannot_replace_or_delete(
+        self, client, other_user, media_root, cert_with_file, django_capture_on_commit_callbacks,
+    ):
+        client.force_login(other_user)
+        url = reverse('skillflow:cert-edit', args=[cert_with_file.pk])
+        with django_capture_on_commit_callbacks(execute=True):
+            response = client.post(
+                url, cert_form_data(cert_with_file, **{'certificate_file-clear': 'on'}),
+            )
+        assert response.status_code == 404
+        assert (media_root / cert_with_file.certificate_file.name).exists()
+
+    def test_view_without_file_is_404(self, client, user, record):
+        client.force_login(user)
+        response = client.get(reverse('skillflow:cert-certificate', args=[record.pk]))
+        assert response.status_code == 404
+
+    @pytest.mark.parametrize('replace', [True, False])
+    def test_replace_or_delete_removes_old_file(
+        self, client, user, media_root, cert_with_file, replace,
+        django_capture_on_commit_callbacks,
+    ):
+        old_path = media_root / cert_with_file.certificate_file.name
+        extra = (
+            {'certificate_file': SimpleUploadedFile('new.jpg', b'new')}
+            if replace else {'certificate_file-clear': 'on'}
+        )
+        client.force_login(user)
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post(
+                reverse('skillflow:cert-edit', args=[cert_with_file.pk]),
+                cert_form_data(cert_with_file, **extra),
+            )
+        cert_with_file.refresh_from_db()
+        assert not old_path.exists()
+        assert bool(cert_with_file.certificate_file) is replace
+
+    def test_editing_other_fields_keeps_file(
+        self, client, user, media_root, cert_with_file, django_capture_on_commit_callbacks,
+    ):
+        client.force_login(user)
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post(
+                reverse('skillflow:cert-edit', args=[cert_with_file.pk]),
+                cert_form_data(cert_with_file, cert_number='NEW-1'),
+            )
+        cert_with_file.refresh_from_db()
+        assert cert_with_file.cert_number == 'NEW-1'
+        assert (media_root / cert_with_file.certificate_file.name).exists()
+
+    def test_removing_certification_removes_file(
+        self, client, user, media_root, cert_with_file, django_capture_on_commit_callbacks,
+    ):
+        path = media_root / cert_with_file.certificate_file.name
+        client.force_login(user)
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post(reverse('skillflow:cert-delete', args=[cert_with_file.pk]))
+        assert not path.exists()
+
+    def test_rejects_unsafe_type(self, record):
+        form = CertificationRecordForm(
+            cert_form_data(record),
+            {'certificate_file': SimpleUploadedFile('vendor.svg', b'<svg/>')},
+        )
+        assert 'certificate_file' in form.errors
+
+    def test_pages_offer_file_actions(self, client, user, cert_with_file):
+        client.force_login(user)
+        view_url = reverse('skillflow:cert-certificate', args=[cert_with_file.pk])
+        detail = client.get(reverse('skillflow:cert-detail', args=[cert_with_file.pk]))
+        edit = client.get(reverse('skillflow:cert-edit', args=[cert_with_file.pk]))
+        for content in (detail.content.decode(), edit.content.decode()):
+            assert view_url in content
+            assert '/media/' not in content
+        assert 'multipart/form-data' in edit.content.decode()
+        assert 'Delete this file' in edit.content.decode()
+
+    def test_admin_does_not_expose_file(self, client, admin_user, cert_with_file):
+        client.force_login(admin_user)
+        response = client.get(
+            reverse('admin:skillflow_certificationrecord_change', args=[cert_with_file.pk])
+        )
+        assert response.status_code == 200
+        assert 'certificate_file' not in response.content.decode()
+
+    def test_cleanup_command_covers_vendor_certificates(
+        self, media_root, cert_with_file, monkeypatch,
+    ):
+        used = media_root / cert_with_file.certificate_file.name
+        unused = used.with_name('unused.pdf')
+        unused.write_bytes(b'unused')
+        os.utime(used, (0, 0))
+        os.utime(unused, (0, 0))
+        monkeypatch.setattr('builtins.input', lambda prompt: 'delete')
+        call_command('clean_uploads', '--delete')
+        assert used.exists()
+        assert not unused.exists()

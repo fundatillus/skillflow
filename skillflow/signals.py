@@ -20,15 +20,16 @@ from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 
-from .models import ContinuingEducationRecord
+from .models import CertificationRecord, ContinuingEducationRecord
 
 
-def _delete_file(name):
-    storage = ContinuingEducationRecord._meta.get_field('certificate_file').storage
+def _delete_file(model, name):
+    storage = model._meta.get_field('certificate_file').storage
     # Wait for the commit, so a rollback never leaves a record without its file.
     transaction.on_commit(partial(storage.delete, name), robust=True)
 
 
+@receiver(pre_save, sender=CertificationRecord)
 @receiver(pre_save, sender=ContinuingEducationRecord)
 def remember_previous_file(sender, instance, **kwargs):
     instance._previous_file = sender.objects.filter(
@@ -36,14 +37,16 @@ def remember_previous_file(sender, instance, **kwargs):
     ).values_list('certificate_file', flat=True).first()
 
 
+@receiver(post_save, sender=CertificationRecord)
 @receiver(post_save, sender=ContinuingEducationRecord)
 def delete_replaced_file(sender, instance, **kwargs):
     previous = instance._previous_file
     if previous and previous != instance.certificate_file.name:
-        _delete_file(previous)
+        _delete_file(sender, previous)
 
 
+@receiver(post_delete, sender=CertificationRecord)
 @receiver(post_delete, sender=ContinuingEducationRecord)
 def delete_orphaned_file(sender, instance, **kwargs):
     if instance.certificate_file:
-        _delete_file(instance.certificate_file.name)
+        _delete_file(sender, instance.certificate_file.name)

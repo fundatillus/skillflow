@@ -49,6 +49,11 @@ class CertificationRecord(models.Model):
                                    null=True)
     cert_number = models.CharField(max_length=50, null=True, blank=True)
     eff_date = models.DateField()
+    certificate_file = models.FileField(
+        upload_to='certifications/',
+        null=True,
+        blank=True,
+    )
 
     @property
     def exp_date(self):

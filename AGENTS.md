@@ -38,9 +38,9 @@ The `skillflow` app contains all business logic. The `pages` app is for static/i
 
 User uploads are private to the user who uploaded them. This includes staff: do not expose files in the admin.
 
-- Serve uploads only through `skillflow.views.serve_certificate`, which checks ownership. Never add a `MEDIA_URL` route in Django or a `/media/` location in Nginx, and never link to `certificate_file.url`.
-- Validate the type and size of every new upload (see `ContinuingEducationRecordForm`). Do not allow types that can run scripts, such as HTML or SVG.
-- Deleting or replacing a record's file must also remove it from disk (see `skillflow/signals.py`). Bulk `QuerySet.update()` bypasses this.
+- Serve uploads only through `serve_cert_certificate` and `serve_certificate` in `skillflow/views.py`, which check ownership. Never add a `MEDIA_URL` route in Django or a `/media/` location in Nginx, and never link to `certificate_file.url`.
+- Validate the type and size of every new upload (see `CertificateFileMixin` in `skillflow/forms.py`). Do not allow types that can run scripts, such as HTML or SVG.
+- Deleting or replacing a record's file must also remove it from disk (see `skillflow/signals.py`). Bulk `QuerySet.update()` bypasses this. A new model with uploads must also be added to the signals and to `MODELS` in the `clean_uploads` command, or its files will not be cleaned up.
 - Never commit, log, or send user files or data to third-party services. Use made-up data in tests, with a temporary `MEDIA_ROOT`.
 - Add a test that other users and signed-out visitors are refused for any new view that returns user data.
 
@@ -48,7 +48,7 @@ User uploads are private to the user who uploaded them. This includes staff: do 
 
 - `CertificationVendor` — admin-managed issuer (e.g., CompTIA)
 - `Certification` — admin-managed cert template with renewal period and CE requirements
-- `CertificationRecord` — a user's held certification (links user → Certification)
+- `CertificationRecord` — a user's held certification (links user → Certification), with optional upload of the vendor's certificate
 - `ContinuingEducationRecord` — a CE activity, with optional file upload and M2M link to CertificationRecord
 
 ## URL Namespacing
@@ -82,4 +82,4 @@ uv run pytest --cov-report=html              # run the test suite and generate H
 - Copyright notice headers appear at the top of all project-authored `.py` files.
 - Django-generated boilerplate files (`wsgi.py`, `asgi.py`, `apps.py`, `manage.py`) do not carry the project copyright notice.
 - Migration files are committed to the repository.
-- Uploaded files go to `media/ce_certificates/` (excluded from git via `.gitignore`).
+- Uploaded files go to `media/certifications/` (vendor certificates) and `media/ce_certificates/` (CE activities) (excluded from git via `.gitignore`).
